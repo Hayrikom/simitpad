@@ -29,6 +29,14 @@ export const readMeta = (uri) => {
   } catch { return {}; }
 };
 
+// The public RPC has several nodes, and some lag a few seconds behind a fresh transaction.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function patiently(fn, retryIf = () => true, tries = 6) {
+  for (let i = 1; ; i++) {
+    try { return await fn(); } catch (e) { if (i >= tries || !retryIf(e)) throw e; await sleep(1500); }
+  }
+}
+
 /* ---------- reads ---------- */
 const logsIn = async (fromBlock, toBlock, args) => {
   try {
@@ -64,7 +72,8 @@ export async function progress(curve) {
 }
 
 /** Loads one curve and proves that it came from Ammora's factory. */
-export async function loadCurve(curve, user) {
+export const loadCurve = (curve, user) => patiently(() => readCurve(curve, user), (e) => /returned no data/.test(e?.message ?? ''));
+async function readCurve(curve, user) {
   const block = await pub.getBlockNumber();
   const c = curveClient(curve);
   const [state, prog, factoryToken] = await Promise.all([
@@ -117,11 +126,12 @@ async function ensureChain() {
 async function send(tx, label, onStep) {
   await ensureChain();
   onStep(`${label}: confirm in your wallet`);
-  await pub.call({ account, to: tx.to, data: tx.data, value: tx.value }); // fails here, not in the wallet
+  await patiently(() => pub.call({ account, to: tx.to, data: tx.data, value: tx.value }), () => true, 4); // fails here, not in the wallet
   const hash = await wallet().sendTransaction({ to: tx.to, data: tx.data, value: tx.value ?? 0n });
   onStep(`${label}: waiting for the block`);
   const receipt = await pub.waitForTransactionReceipt({ hash });
   if (receipt.status !== 'success') throw new Error(`${label} failed on chain.`);
+  await sleep(2000);
   return receipt;
 }
 
