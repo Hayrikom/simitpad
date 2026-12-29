@@ -7,9 +7,13 @@ import {
 
 const { launch, tokens } = giwaSepoliaAutoRouteDeployment.contracts;
 export const EXPLORER = 'https://sepolia-explorer.giwa.io';
-// Ammora's reviewed template: WETH quote, concentrated graduation.
-const CONFIG_ID = 6n;
-const CONFIG_HASH = '0x6048908774397e0691bb0e19f72dabb790eb0d892d6081d3622b39e7f738e667';
+// Launch templates in order of preference: WETH quote, concentrated graduation, terms pinned by hash.
+// A template's owner can disable it, so the next one takes over.
+const TEMPLATES = [
+  { id: 10n, hash: '0xec0f91c5bf2943454abdc139170e5ea204a38fc1e102541a6a27224ec881a293' },
+  { id: 67n, hash: '0x9acfccb1cc2199326cce2696c3b82cf15903f066fa99b011286f5e327bc420f9' },
+];
+let reviewed = null; // the template shown in the last preview
 const SLIPPAGE_BPS = 200;
 const wethAbi = parseAbi(['function deposit() payable']);
 const launchEvent = getAbiItem({ abi: ammoraLaunchFactoryV4Abi, name: 'LaunchCreated' });
@@ -76,9 +80,12 @@ export async function loadCurve(curve, user) {
 }
 
 export async function launchConfig() {
-  const entry = await getAmmoraV4ConfigAtBlock(pub, launch.configRegistry, CONFIG_ID, await pub.getBlockNumber());
-  if (!entry.enabled || entry.configHash.toLowerCase() !== CONFIG_HASH) throw new Error('The Ammora launch template has changed, so launching is paused.');
-  return entry.config;
+  const block = await pub.getBlockNumber();
+  for (const { id, hash } of TEMPLATES) {
+    const entry = await getAmmoraV4ConfigAtBlock(pub, launch.configRegistry, id, block);
+    if (entry.enabled && entry.configHash.toLowerCase() === hash) { reviewed = { id, config: entry.config }; return entry.config; }
+  }
+  throw new Error('No launch template is open right now, so launching is paused.');
 }
 
 /* ---------- wallet ---------- */
@@ -120,9 +127,10 @@ async function send(tx, label, onStep) {
 
 /* ---------- writes ---------- */
 export async function createToken({ name, symbol, description }, onStep) {
-  const config = await launchConfig();
+  if (!reviewed) throw new Error('Preview the launch first.');
+  const { id, config } = reviewed;
   const uri = `data:application/json,${encodeURIComponent(JSON.stringify({ name, symbol, description, app: 'SimitPad' }))}`;
-  const tx = buildCreateAmmoraV4Launch({ name, symbol, metadataURI: uri, creatorMetadataURI: uri, tokenDecimals: config.tokenDecimals }, CONFIG_ID, config.poolCreationFee);
+  const tx = buildCreateAmmoraV4Launch({ name, symbol, metadataURI: uri, creatorMetadataURI: uri, tokenDecimals: config.tokenDecimals }, id, config.poolCreationFee);
   const receipt = await send({ to: launch.factory, ...tx }, 'Create token', onStep);
   return { ...parseAmmoraV4LaunchCreatedReceipt(receipt, launch.factory), hash: receipt.transactionHash };
 }
